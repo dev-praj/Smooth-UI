@@ -29,6 +29,12 @@ pub fn strips(from: Rect, to: Rect, count: usize) -> Vec<Strip> {
 /// Where a strip sits at a point in its journey. The sideways bow makes the group curl.
 pub fn at(strip: Strip, progress: f32) -> Rect {
     let t = progress.clamp(0.0, 1.0);
+    if t == 0.0 {
+        return strip.from;
+    }
+    if t == 1.0 {
+        return strip.to;
+    }
     let e = t * t * (3.0 - 2.0 * t);
     let (a, b, t) = if e < 0.5 { (strip.from, strip.middle, e * 2.0) } else { (strip.middle, strip.to, (e - 0.5) * 2.0) };
     rect(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, (a.w + (b.w - a.w) * t).max(0.1), (a.h + (b.h - a.h) * t).max(0.1))

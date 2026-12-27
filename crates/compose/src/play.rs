@@ -235,7 +235,7 @@ pub fn genie(gfx: &Rc<Gfx>, b: &Bitmap, strips: &[GenieStrip], reverse: bool, ti
             animation.InsertKeyFrameWithEasingFunction(0.5, m, &ease)?;
             animation.InsertKeyFrameWithEasingFunction(1.0, z, &ease)?;
             animation.SetDuration(span(time))?;
-            layer.visual.StartAnimation(&prop, &animation)?;
+            layer.visual.StartAnimation(prop, &animation)?;
         }
         visual.Children()?.InsertAtTop(&layer.visual)?;
         layers.push(layer);
