@@ -214,3 +214,42 @@ MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4
 Smooth is an independent project, not affiliated with or endorsed by Microsoft. Windows is a trademark of Microsoft.
 
 # Smooth-UI
+
+## Existing Features
+
+Smooth v0.6.0 already included
+
+- The glass taskbar, app previews, pill and home panel.
+- Start and search, Alt+Tab, quick settings and clipboard history.
+- AI plan limits from supported local sources, weather, calendars and GitHub activity.
+- Themes, keyboard shortcuts, accessibility and translations.
+
+## What's New
+
+The fork adds an AI Agent Accounts page in Settings and connects account readings to the taskbar AI limits view. The code includes account management and quota adapters for Codex, GitHub Copilot and Antigravity.
+
+- Codex has an app-server sign-in and rate-limit integration.
+- GitHub Copilot has a CLI and SDK integration for sign-in and quota reads.
+- Antigravity has a CLI adapter for sign-in and quota reads.
+
+The fork also contains Folder styles and File window settings. These were already present in the first imported snapshot. Their original authorship has not been established. The File window page currently has transparency settings but no working browser.
+
+## My Contribution — Prajwal
+
+I am [Prajwal (@dev-praj)](https://github.com/dev-praj). My commits include the AI Agent Accounts integration, connecting provider adapters and quota results to Settings and the taskbar view. This work addresses the need to see account usage in one place.
+
+The implementation includes background jobs, account metadata storage, provider-specific sign-in and quota handling, and tests for parsing quota responses. I also removed the earlier genie and in-app update code. I used AI coding tools to help write the added code.
+
+## Setup for New Features
+
+- To build from source, install Rust 1.94 or later and the Visual Studio C++ build tools. The repository pins Rust 1.94.0 in `rust-toolchain.toml`.
+- Build with `cargo build --release`. The workspace uses Tokio and a pinned Copilot SDK dependency.
+- Install the provider CLIs you want to use. Codex needs `codex` on PATH. The Copilot adapter looks for the Copilot CLI, and Antigravity looks for `agy`.
+- Open Settings → AI Agent, choose a provider and select Add account. Complete the provider sign-in when prompted. Open AI limits on the taskbar to view available readings.
+
+## Known Limitations
+
+- Provider sign-in and quota availability depend on the installed CLI, account and plan. A successful automated test does not verify a live account's quota against the provider's own screen.
+- The Antigravity adapter supports one shared account. It reports unavailable quota when the CLI does not return a usable response.
+- Copilot may return no usable credit balance. Smooth displays an unavailable state when it cannot read one.
+- Glass Files currently has settings only. A working file browser and the New styled folder command are not implemented.
