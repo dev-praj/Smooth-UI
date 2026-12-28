@@ -87,6 +87,16 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     Some(vec![match name {
         "bar" => return Some(vec![]),
         "home" => What::Home,
+        "home-agent" => {
+            st.tab = Tab::Agent;
+            st.agent_provider = None;
+            What::Home
+        }
+        "home-agent-account" => {
+            st.tab = Tab::Agent;
+            st.agent_provider = Some(AgentProvider::Codex);
+            What::Home
+        }
         "month" => {
             st.month = true;
             st.tab = Tab::Todo;
@@ -104,7 +114,6 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Start
         }
         "code" => What::Code,
-        "update" | "updating" | "updated" | "stuck" => What::Home,
         "clips" | "clips-pictures" | "clips-search" | "clips-empty" | "shot" | "pill-shot" => {
             copy(st);
             if name.ends_with("pictures") {
@@ -128,7 +137,6 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 _ => What::Clips,
             }
         }
-        "about" => What::Settings(Page::General),
         "newer" => What::Home,
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
@@ -200,6 +208,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.folder_styles_folders = Some(vec!["Archive".into(), "Projects".into(), "Receipts".into()]);
             st.cfg.folder_styles.important.push("Projects".into());
             What::Settings(Page::FolderStyles)
+        }
+        "settings-agent-account" => {
+            st.agent_provider = Some(AgentProvider::Codex);
+            What::Settings(Page::Agent)
         }
         _ => match name.split_once('-') {
             Some(("settings", p)) => What::Settings(page(p)?),

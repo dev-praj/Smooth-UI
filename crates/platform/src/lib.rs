@@ -2,13 +2,15 @@
 //!
 //! Slow or blocking calls run on worker threads and report back through a `Post` closure.
 //! Nothing here knows about the interface.
+pub mod agent_accounts;
 pub mod agents;
+pub mod antigravity_accounts;
 pub mod apps;
 pub mod audio;
 pub mod clipboard;
+pub mod copilot_accounts;
 pub mod files;
 pub mod folder_styles;
-pub mod genie;
 pub mod image;
 pub mod keys;
 pub mod media;

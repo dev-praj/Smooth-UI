@@ -172,6 +172,34 @@ impl App {
                 self.st.tab = t;
                 self.dirty |= topic::VIEW;
             }
+            Act::AgentProvider(provider) => {
+                self.st.agent_provider = provider;
+                if provider.is_some() {
+                    jobs::agent_accounts_usage(&self.link, self.st.agent_accounts.iter().filter(|a| Some(a.provider) == provider).cloned().collect());
+                    self.after(Tick::AgentAccounts, 300_000);
+                } else {
+                    self.cancel(Tick::AgentAccounts);
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::AgentAdd(provider) => {
+                self.st.agent_accounts_loading = true;
+                self.st.agent_accounts_error = None;
+                self.dirty |= topic::VIEW;
+                jobs::agent_accounts_add(&self.link, provider);
+            }
+            Act::AgentRemove(id) => {
+                self.st.agent_accounts_loading = true;
+                self.dirty |= topic::VIEW;
+                jobs::agent_accounts_remove(&self.link, id);
+            }
+            Act::AgentRefresh => {
+                let accounts = self.st.agent_accounts.iter().filter(|a| self.st.agent_provider.is_none_or(|provider| a.provider == provider)).cloned().collect();
+                jobs::agent_accounts_usage(&self.link, accounts);
+                if self.st.agent_provider.is_some() {
+                    self.after(Tick::AgentAccounts, 300_000);
+                }
+            }
             Act::Paste(id) => self.paste(id),
             Act::StashCopy(id) => self.copy_item(id),
             Act::Sort(s) => self.sort_clips(s),
@@ -376,7 +404,46 @@ impl App {
                 self.set_field(None);
                 self.set(|c| c.weather.town = Some(t));
             }
-            Act::Set(f) => self.set(|c| f(c)),
+            Act::Set(f) => {
+                let before = self.st.cfg.folder_styles.clone();
+                self.set(|c| f(c));
+                let after = self.st.cfg.folder_styles.clone();
+                if before != after {
+                    let names = if !before.enabled && after.enabled {
+                        None
+                    } else if after.enabled {
+                        let mut names = Vec::new();
+                        if before.important_look != after.important_look {
+                            names.extend(after.important.iter().cloned());
+                        }
+                        if before.other_look != after.other_look {
+                            if let Some(folders) = &self.st.folder_styles_folders {
+                                names.extend(folders.iter().filter(|name| !after.important.iter().any(|important| important.to_lowercase() == name.to_lowercase())).cloned());
+                            } else {
+                                names.clear();
+                                self.folder_styles_restyle(None);
+                                return;
+                            }
+                        }
+                        for name in before.important.iter().chain(&after.important) {
+                            let was = before.important.iter().any(|n| n.to_lowercase() == name.to_lowercase());
+                            let is = after.important.iter().any(|n| n.to_lowercase() == name.to_lowercase());
+                            if was != is {
+                                names.push(name.clone());
+                            }
+                        }
+                        names.sort_by_key(|name| name.to_lowercase());
+                        names.dedup_by(|a, b| a.to_lowercase() == b.to_lowercase());
+                        if names.is_empty() {
+                            return;
+                        }
+                        Some(names)
+                    } else {
+                        return;
+                    };
+                    self.folder_styles_restyle(names);
+                }
+            }
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());
@@ -398,14 +465,6 @@ impl App {
                 self.st.claude_ready = crate::install::claude_ready();
                 self.dirty |= topic::VIEW | topic::LIMITS;
             }
-            Act::LookForUpdate => self.look_for_update(),
-            Act::Update => {
-                if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {
-                    self.st.update.stage = Stage::Fetching(0.0);
-                    self.dirty |= topic::UPDATE;
-                    crate::update::fetch(&self.link, r, self.run.trial);
-                }
-            }
             Act::ColorPicker => {
                 self.close(false);
                 crate::pick::colour(&self.link);
@@ -424,15 +483,10 @@ impl App {
                 }
             }),
             Act::FolderStylesApply => {
-                if self.st.folder_styles_loading {
-                    return;
-                }
                 if !self.st.cfg.folder_styles.enabled {
                     self.say(tr("Enable folder styles before applying"), "");
                 } else {
-                    self.st.folder_styles_loading = true;
-                    self.st.folder_styles_failures.clear();
-                    jobs::folder_styles_apply(&self.link, self.st.cfg.folder_styles.clone());
+                    self.folder_styles_restyle(None);
                 }
             }
             Act::FolderStylesRestore => {
@@ -443,6 +497,22 @@ impl App {
                 }
             }
         }
+    }
+
+    pub fn folder_styles_restyle(&mut self, names: Option<Vec<String>>) {
+        if !self.st.cfg.folder_styles.enabled {
+            return;
+        }
+        if self.st.folder_styles_loading || self.st.folder_styles_listing || self.st.folder_styles_folders.is_none() {
+            self.st.folder_styles_pending = true;
+            return;
+        }
+        if names.as_ref().is_some_and(Vec::is_empty) {
+            return;
+        }
+        self.st.folder_styles_loading = true;
+        self.st.folder_styles_failures.clear();
+        jobs::folder_styles_apply(&self.link, self.st.cfg.folder_styles.clone(), names);
     }
 
     fn windows_of(&self, id: &str, monitor: isize) -> Vec<isize> {

@@ -8,7 +8,7 @@ use windows::core::PCWSTR;
 use windows::Win32::Storage::FileSystem::{
     GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, FILE_FLAGS_AND_ATTRIBUTES,
 };
-use windows::Win32::UI::Shell::{FOLDERID_Desktop, SHChangeNotify, KF_FLAG_DEFAULT, SHCNE_UPDATEDIR, SHCNF_PATHW};
+use windows::Win32::UI::Shell::{FOLDERID_Desktop, SHChangeNotify, KF_FLAG_DEFAULT, SHCNE_ATTRIBUTES, SHCNE_UPDATEDIR, SHCNE_UPDATEITEM, SHCNF_PATHW};
 
 const BACKUP: &str = "desktop.ini.folderstyles-bak";
 const BASELINE: &str = ".folderstyles-attributes";
@@ -56,6 +56,18 @@ pub fn folders() -> Result<Vec<Folder>, String> {
 
 /// Writes missing embedded icons and applies each requested style independently.
 pub fn apply(important: &[String], important_look: Look, other_look: Look, icons: &[Icon<'_>], icon_dir: &Path) -> Result<Vec<Failure>, String> {
+    apply_matching(None, important, important_look, other_look, icons, icon_dir)
+}
+
+/// Applies only the named Desktop folders. Missing names are returned as individual failures.
+pub fn apply_selected(names: &[String], important: &[String], important_look: Look, other_look: Look, icons: &[Icon<'_>], icon_dir: &Path) -> Result<Vec<Failure>, String> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    apply_matching(Some(names), important, important_look, other_look, icons, icon_dir)
+}
+
+fn apply_matching(selected: Option<&[String]>, important: &[String], important_look: Look, other_look: Look, icons: &[Icon<'_>], icon_dir: &Path) -> Result<Vec<Failure>, String> {
     fs::create_dir_all(icon_dir).map_err(|e| e.to_string())?;
     for icon in icons {
         let path = icon_dir.join(icon.look.icon_file());
@@ -65,16 +77,33 @@ pub fn apply(important: &[String], important_look: Look, other_look: Look, icons
         }
     }
     let folders = folders().map_err(|e| e.to_string())?;
+    let failed = apply_folders(&folders, selected, important, important_look, other_look, icon_dir);
+    notify_directory(&desktop()?);
+    Ok(failed)
+}
+
+fn apply_folders(folders: &[Folder], selected: Option<&[String]>, important: &[String], important_look: Look, other_look: Look, icon_dir: &Path) -> Vec<Failure> {
     let mut failed = Vec::new();
+    let mut found = Vec::new();
     for folder in folders {
-        let look = if important.iter().any(|n| n.eq_ignore_ascii_case(&folder.name)) { important_look } else { other_look };
+        if selected.is_some_and(|names| !names.iter().any(|name| name.to_lowercase() == folder.name.to_lowercase())) {
+            continue;
+        }
+        found.push(folder.name.to_lowercase());
+        let look = folder_styles::look_for(&folder.name, important, important_look, other_look);
         let icon = icon_dir.join(look.icon_file());
         if let Err(error) = apply_one(&folder.path, &icon) {
-            failed.push(Failure { folder: folder.name, error });
+            failed.push(Failure { folder: folder.name.clone(), error });
         }
     }
-    notify(&desktop()?);
-    Ok(failed)
+    if let Some(names) = selected {
+        for name in names {
+            if !found.iter().any(|found| found == &name.to_lowercase()) {
+                failed.push(Failure { folder: name.clone(), error: "Folder is no longer on the Desktop".into() });
+            }
+        }
+    }
+    failed
 }
 
 /// Restores only direct Desktop folders whose current `desktop.ini` is marked FolderStyles.
@@ -90,7 +119,7 @@ pub fn restore() -> Result<Vec<Failure>, String> {
         }
     }
     if changed {
-        notify(&desktop()?);
+        notify_directory(&desktop()?);
     }
     Ok(failed)
 }
@@ -125,7 +154,7 @@ fn apply_one(folder: &Path, icon: &Path) -> Result<(), String> {
     fs::write(&ini, bytes).map_err(|e| e.to_string())?;
     set_attributes(&ini, FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0)?;
     set_attributes(folder, folder_attrs | FILE_ATTRIBUTE_READONLY.0)?;
-    notify(folder);
+    notify_item(folder);
     Ok(())
 }
 
@@ -159,7 +188,7 @@ fn restore_one(folder: &Path) -> Result<bool, String> {
         // The legacy script had no backup, so remove only the ReadOnly bit it added.
         set_attributes(folder, attributes(folder)? & !FILE_ATTRIBUTE_READONLY.0)?;
     }
-    notify(folder);
+    notify_item(folder);
     Ok(true)
 }
 
@@ -202,7 +231,12 @@ fn decode_ini(bytes: &[u8]) -> String {
     }
 }
 
-fn notify(path: &Path) {
+fn notify_item(path: &Path) {
+    let wide = wide(path);
+    unsafe { SHChangeNotify(SHCNE_ATTRIBUTES | SHCNE_UPDATEITEM, SHCNF_PATHW, Some(wide.as_ptr() as *const c_void), None) };
+}
+
+fn notify_directory(path: &Path) {
     let wide = wide(path);
     unsafe { SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW, Some(wide.as_ptr() as *const c_void), None) };
 }
@@ -259,5 +293,38 @@ mod tests {
         assert!(!ini.exists());
         assert_eq!(attributes(&without_backup).unwrap() & FILE_ATTRIBUTE_READONLY.0, 0);
         fs::remove_dir_all(without_backup).unwrap();
+    }
+
+    #[test]
+    fn applying_selected_temp_folder_changes_only_its_icon() {
+        let root = temp_folder();
+        let first = root.join("Projects");
+        let second = root.join("Downloads");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+        let folders = vec![Folder { name: "Projects".into(), path: first.clone() }, Folder { name: "Downloads".into(), path: second.clone() }];
+        let icons_dir = root.join("icons");
+        let icon = root.join("Crimson-Ink.ico");
+        fs::write(&icon, b"temporary icon data").unwrap();
+        let names = vec!["Projects".to_string()];
+        let failures = apply_folders(&folders, Some(&names), &names, Look::CrimsonInk, Look::Obsidian, &icons_dir);
+        assert!(failures.is_empty());
+        let styled = decode_ini(&fs::read(first.join("desktop.ini")).unwrap());
+        assert!(styled.contains("Crimson-Ink.ico"));
+        assert!(!second.join("desktop.ini").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_temp_folder_failure_does_not_stop_the_next_folder() {
+        let root = temp_folder();
+        let good = root.join("Good");
+        fs::create_dir(&good).unwrap();
+        let folders = vec![Folder { name: "Missing".into(), path: root.join("Missing") }, Folder { name: "Good".into(), path: good.clone() }];
+        let failures = apply_folders(&folders, None, &[], Look::CrimsonInk, Look::Obsidian, &root);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].folder, "Missing");
+        assert!(good.join("desktop.ini").exists());
+        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -12,3 +12,6 @@ smooth-core.workspace = true
 windows.workspace = true
 windows-core.workspace = true
 windows-collections.workspace = true
+serde_json.workspace = true
+github-copilot-sdk = { package = "copilot-sdk", version = "=2.0.17-preview.12", default-features = false, features = ["runtime"] }
+tokio.workspace = true

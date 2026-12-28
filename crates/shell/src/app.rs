@@ -5,7 +5,6 @@ use crate::jobs::{self, Link, Loader, Msg, StatsAsk};
 use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke, LEAP};
-use crate::update::Answer;
 use crate::views::topic;
 use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
@@ -14,7 +13,6 @@ use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
-use smooth_core::release::{Memory, Version};
 use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
 use smooth_core::tray_menu::{self, Foreground, MenuFocus};
@@ -70,11 +68,8 @@ pub enum Tick {
     Calendars,
     Github,
     Limits,
+    AgentAccounts,
     Agents,
-    /// Is there a new version?
-    Update,
-    /// What an update has left behind can go.
-    Clean,
     Save,
     Restyle,
     Display,
@@ -96,8 +91,6 @@ struct TrayMenu {
 const GIVE_BACK: u32 = 3;
 /// How long a login code is offered.
 const CODE: Duration = Duration::from_secs(45);
-/// How often to look for a new version, in milliseconds.
-
 /// What must be written to disk.
 #[derive(Default)]
 pub struct Unsaved {
@@ -228,8 +221,6 @@ pub struct App {
     apps_at: Option<Instant>,
     /// How long to wait before each further look at them, the next one last.
     apps_again: Vec<u64>,
-    /// About updates, from one run to the next.
-    memory: Memory,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
     quit: bool,
@@ -327,7 +318,6 @@ impl App {
             reveal: false,
             apps_at: None,
             apps_again: vec![],
-            memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
             quit: false,
         };
@@ -338,13 +328,13 @@ impl App {
         }
         a.look();
         a.windows();
+        jobs::agent_accounts_list(&a.link);
         a.build()?;
         // take_over reserves space after asking Explorer to hide its bar. Reserving it
         // in build would queue a strip helper per screen ahead of that request.
         a.take_over();
         // Everything else arrives while the bar is already there.
         wins::watch(a.link.post(Msg::Windows));
-        os::genie::watch(a.link.post(Msg::Genie));
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         a.refresh_apps();
@@ -354,7 +344,7 @@ impl App {
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
-        a.arrived();
+        a.restore_timer();
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
         }
@@ -676,6 +666,12 @@ impl App {
                 jobs::limits(&self.link, &self.st.cfg.ai);
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
             }
+            Tick::AgentAccounts if self.st.agent_provider.is_some() => {
+                let accounts = self.st.agent_accounts.iter().filter(|a| Some(a.provider) == self.st.agent_provider).cloned().collect();
+                jobs::agent_accounts_usage(&self.link, accounts);
+                self.after(Tick::AgentAccounts, 300_000);
+            }
+            Tick::AgentAccounts => {}
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
                 let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
                 if now != self.agents_at {
@@ -688,11 +684,6 @@ impl App {
                 (self.agents_at, self.st.agents) = (None, None);
                 self.dirty |= topic::APPS | topic::PILL;
             }
-            Tick::Update => {
-                // Update checks are disabled.
-            }
-            Tick::Clean if self.st.update.busy() => {}
-            Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
             Tick::Restyle => self.restyle(),
             Tick::Display => self.rebuild(),
@@ -992,7 +983,6 @@ impl App {
                     self.instead_of_bubble();
                 }
             }
-            Msg::Genie(e) => self.genie(e),
             Msg::Windows(wins::Change::Taskbar) => {
                 if !self.run.trial {
                     taskbar::cover();
@@ -1120,26 +1110,6 @@ impl App {
                 }
                 self.limits();
             }
-            Msg::Release(a) => self.newest(a),
-            Msg::Fetched(v) => {
-                if st.update.busy() {
-                    st.update.stage = Stage::Fetching(v);
-                    self.dirty |= topic::UPDATE;
-                }
-            }
-            Msg::Updated(Ok(())) => {
-                st.update.stage = Stage::Ready;
-                self.dirty |= topic::UPDATE;
-                self.keep_timer();
-                self.quit();
-            }
-            Msg::Updated(Err(e)) => {
-                if self.panel() != Some(&What::Update) {
-                    self.say(tr("That did not work"), &e);
-                }
-                self.st.update.stage = Stage::Failed(e);
-                self.dirty |= topic::UPDATE;
-            }
             Msg::Agents(now) => {
                 if now != st.agents {
                     self.agents(now);
@@ -1166,10 +1136,17 @@ impl App {
             }),
             Msg::Picked(p) => self.picked(p),
             Msg::FolderStylesListed(result) => {
-                st.folder_styles_loading = false;
+                st.folder_styles_listing = false;
                 match result {
-                    Ok(folders) => st.folder_styles_folders = Some(folders),
+                    Ok(folders) => {
+                        st.folder_styles_folders = Some(folders);
+                        st.folder_styles_pending = false;
+                        if st.cfg.folder_styles.enabled {
+                            self.folder_styles_restyle(None);
+                        }
+                    }
                     Err(e) => {
+                        st.folder_styles_pending = false;
                         st.folder_styles_failures = vec![e.clone()];
                         self.say(tr("That did not work"), &e);
                     }
@@ -1178,18 +1155,46 @@ impl App {
             }
             Msg::FolderStylesFinished(result) => {
                 st.folder_styles_loading = false;
-                match result {
-                    Ok(failures) => {
-                        st.folder_styles_failures = failures.iter().map(|f| format!("{}: {}", f.folder, f.error)).collect();
-                        if !failures.is_empty() {
-                            let details = st.folder_styles_failures.join("\n");
-                            self.say(tr("That did not work"), &details);
+                if st.folder_styles_pending && st.cfg.folder_styles.enabled {
+                    st.folder_styles_pending = false;
+                    self.folder_styles_restyle(None);
+                } else {
+                    st.folder_styles_pending = false;
+                    match result {
+                        Ok(failures) => {
+                            st.folder_styles_failures = failures.iter().map(|f| format!("{}: {}", f.folder, f.error)).collect();
+                            if !failures.is_empty() {
+                                let details = st.folder_styles_failures.join("\n");
+                                self.say(tr("That did not work"), &details);
+                            }
+                        }
+                        Err(e) => {
+                            st.folder_styles_failures = vec![e.clone()];
+                            self.say(tr("That did not work"), &e);
                         }
                     }
-                    Err(e) => {
-                        st.folder_styles_failures = vec![e.clone()];
-                        self.say(tr("That did not work"), &e);
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Msg::AgentAccounts(result) => {
+                st.agent_accounts_loading = false;
+                match result {
+                    Ok(accounts) => {
+                        st.agent_accounts = accounts;
+                        st.agent_accounts_error = None;
+                        jobs::agent_accounts_usage(&self.link, st.agent_accounts.to_vec());
                     }
+                    Err(error) => {
+                        st.agent_accounts_error = Some(error.clone());
+                        self.say(tr("That did not work"), &error);
+                    }
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Msg::AgentUsage(usages) => {
+                st.agent_accounts_checked = Some(util::now());
+                for (id, usage) in usages {
+                    st.agent_usage.insert(id, usage);
                 }
                 self.dirty |= topic::VIEW;
             }
@@ -1412,34 +1417,6 @@ impl App {
         let (bar, start) = (st.cfg.bar.pins.as_deref().map(mend), st.cfg.bar.start_pins.as_deref().map(mend));
         st.taskbar_pins = mend(&st.taskbar_pins);
         self.set(|c| (c.bar.pins, c.bar.start_pins) = (bar, start));
-    }
-
-    fn genie(&mut self, event: os::genie::Event) {
-        if event.destroyed {
-            for screen in &mut self.screens {
-                screen.cancel_genie(event.hwnd);
-            }
-            return;
-        }
-        if self.motion.reduced || !self.st.look.animations || os::wins::game_running() {
-            for screen in &mut self.screens {
-                screen.cancel_genie(event.hwnd);
-            }
-            return;
-        }
-        let Some(picture) = event.picture else {
-            for screen in &mut self.screens {
-                screen.cancel_genie(event.hwnd);
-            }
-            return;
-        };
-        let monitor = self.st.wins.iter().find(|w| w.hwnd == event.hwnd).map(|w| w.monitor).unwrap_or_else(|| util::monitor_at((event.rect.0 + event.rect.2) / 2, (event.rect.1 + event.rect.3) / 2));
-        let Some(index) = self.screens.iter().position(|s| s.m.id == monitor) else { return };
-        let app_id = self.st.owner.get(&event.hwnd).cloned();
-        let screen = &mut self.screens[index];
-        let from = rect((event.rect.0 - screen.m.x) as f32, (event.rect.1 - screen.m.y) as f32, picture.w as f32, picture.h as f32);
-        let bitmap = Bitmap::new(picture.w, picture.h, picture.bgra);
-        let _ = screen.genie(event.hwnd, app_id.as_deref(), &bitmap, from, !event.minimized, self.motion.flight());
     }
 
     /// Read the list of windows and match them with apps.
@@ -1717,8 +1694,9 @@ impl App {
         if fresh || was {
             self.prepare(&what);
         }
-        if what == What::Settings(Page::FolderStyles) && self.st.folder_styles_folders.is_none() && !self.st.folder_styles_loading {
-            self.st.folder_styles_loading = true;
+        if what == What::Settings(Page::FolderStyles) && fresh && !self.st.folder_styles_listing {
+            self.st.folder_styles_folders = None;
+            self.st.folder_styles_listing = true;
             jobs::folder_styles_list(&self.link);
         }
         self.dirty |= topic::VIEW;
@@ -1781,9 +1759,11 @@ impl App {
                     _ => {}
                 }
             }
-            What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
-            What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
+            What::Widget(Island::Ai) => {
+                self.after(Tick::Limits, 0);
+                jobs::agent_accounts_usage(&self.link, self.st.agent_accounts.clone());
+            }
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
                 self.screen_time();
@@ -2066,10 +2046,8 @@ impl App {
             (t.note.app, t.note.aumid, t.to) = ("T3 Code".into(), app, To::Thread(a.id));
         }
     }
-    // New versions.
-
-    /// The first moments of this copy. If it is an update, or one that had to be taken back, that is worth a word.
-    fn arrived(&mut self) {
+    /// Recover a timer saved by an earlier version.
+    fn restore_timer(&mut self) {
         let kept = file("timer.json");
         if kept.exists() {
             let t: KeptTimer = store::load(&kept);
@@ -2078,46 +2056,6 @@ impl App {
                 let left = Duration::from_millis(ms as u64);
                 self.st.timer = Some(Timer { total: t.total, ends: Instant::now() + left, paused: t.paused.then_some(left), focus: t.focus });
             }
-        }
-        let was = self.memory.clone();
-        let own = Version::own();
-        let news = self.memory.begin(own);
-        if self.memory != was {
-            crate::install::refresh();
-            let _ = store::save(&crate::update::memory_file(), &self.memory);
-        }
-        // By then the old copy has seen that this one is well.
-        self.after(Tick::Clean, 40_000);
-        let _ = news;
-        let _ = own;
-    }
-    pub fn look_for_update(&mut self) {
-        // Update checks are disabled.
-    }
-    fn newest(&mut self, a: Answer) {
-        let u = &mut self.st.update;
-        if u.busy() {
-            return;
-        }
-        let asked = u.stage == Stage::Looking;
-        u.stage = Stage::Rest;
-        match a {
-            Answer::Newest(r) => (u.release, u.looked) = (Some(r), Some(util::local_now())),
-            Answer::Nothing => u.looked = Some(util::local_now()),
-            Answer::Silence => {
-                if asked {
-                    u.stage = Stage::Failed(tr("GitHub does not answer").into());
-                }
-                self.later(Tick::Update, 30 * 60_000);
-            }
-        }
-        self.dirty |= topic::UPDATE;
-    }
-    /// A timer goes on in the next copy.
-    fn keep_timer(&self) {
-        if let Some(t) = &self.st.timer {
-            let t = KeptTimer { total: t.total, left: t.left().as_millis() as i64, at: util::now(), paused: t.paused.is_some(), focus: t.focus };
-            let _ = store::save(&file("timer.json"), &t);
         }
     }
 

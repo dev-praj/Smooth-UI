@@ -34,7 +34,6 @@ pub enum Msg {
     Notes(os::notify::Event),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
-    Genie(os::genie::Event),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
@@ -57,11 +56,6 @@ pub enum Msg {
     Events(Vec<Event>),
     Github(Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
-    Release(crate::update::Answer),
-    /// How much of the new version is here, 0–1.
-    Fetched(f32),
-    /// It is in place, or what went wrong.
-    Updated(Result<(), String>),
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
@@ -72,6 +66,8 @@ pub enum Msg {
     Picked(Option<(Color, i32, i32, bool)>),
     FolderStylesListed(Result<Vec<String>, String>),
     FolderStylesFinished(Result<Vec<os::folder_styles::Failure>, String>),
+    AgentAccounts(Result<Vec<smooth_core::agent_accounts::Account>, String>),
+    AgentUsage(Vec<(String, smooth_core::agent_accounts::Usage)>),
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -172,7 +168,46 @@ pub fn folder_styles_list(link: &Link) {
     });
 }
 
-pub fn folder_styles_apply(link: &Link, settings: smooth_core::folder_styles::Settings) {
+pub fn agent_accounts_list(link: &Link) {
+    let link = link.clone();
+    thread("AI account list", move || link.send(Msg::AgentAccounts(Ok(os::agent_accounts::list(&data_dir())))));
+}
+
+pub fn agent_accounts_add(link: &Link, provider: smooth_core::agent_accounts::Provider) {
+    let link = link.clone();
+    thread("AI account sign-in", move || {
+        let result = match provider {
+            smooth_core::agent_accounts::Provider::Codex => os::agent_accounts::add(&data_dir()),
+            smooth_core::agent_accounts::Provider::Copilot => os::agent_accounts::add_copilot(&data_dir()),
+            smooth_core::agent_accounts::Provider::Antigravity => os::agent_accounts::add_antigravity(&data_dir()),
+        };
+        let accounts = result.map(|_| os::agent_accounts::list(&data_dir()));
+        link.send(Msg::AgentAccounts(accounts));
+    });
+}
+
+pub fn agent_accounts_remove(link: &Link, id: String) {
+    let link = link.clone();
+    thread("Codex sign-out", move || {
+        let accounts = os::agent_accounts::list(&data_dir());
+        let result = if accounts.iter().any(|account| account.id == id && account.provider == smooth_core::agent_accounts::Provider::Copilot) {
+            os::agent_accounts::remove_copilot(&data_dir(), &id)
+        } else if accounts.iter().any(|account| account.id == id && account.provider == smooth_core::agent_accounts::Provider::Antigravity) {
+            os::agent_accounts::remove_antigravity(&data_dir(), &id)
+        } else {
+            os::agent_accounts::remove(&data_dir(), &id)
+        }
+        .map(|_| os::agent_accounts::list(&data_dir()));
+        link.send(Msg::AgentAccounts(result));
+    });
+}
+
+pub fn agent_accounts_usage(link: &Link, accounts: Vec<smooth_core::agent_accounts::Account>) {
+    let link = link.clone();
+    thread("Codex quota", move || link.send(Msg::AgentUsage(os::agent_accounts::refresh(&data_dir(), &accounts))));
+}
+
+pub fn folder_styles_apply(link: &Link, settings: smooth_core::folder_styles::Settings, names: Option<Vec<String>>) {
     let link = link.clone();
     thread("folder styles apply", move || {
         let icons = [
@@ -181,7 +216,12 @@ pub fn folder_styles_apply(link: &Link, settings: smooth_core::folder_styles::Se
             os::folder_styles::Icon { look: smooth_core::folder_styles::Look::SmokedGlass, bytes: include_bytes!("../res/folders/Smoked-Glass.ico") },
             os::folder_styles::Icon { look: smooth_core::folder_styles::Look::EmberGold, bytes: include_bytes!("../res/folders/Ember-Gold.ico") },
         ];
-        let result = os::folder_styles::apply(&settings.important, settings.important_look, settings.other_look, &icons, &data_dir().join("folder-icons"));
+        let icon_dir = data_dir().join("folder-icons");
+        let result = if let Some(names) = names {
+            os::folder_styles::apply_selected(&names, &settings.important, settings.important_look, settings.other_look, &icons, &icon_dir)
+        } else {
+            os::folder_styles::apply(&settings.important, settings.important_look, settings.other_look, &icons, &icon_dir)
+        };
         link.send(Msg::FolderStylesFinished(result));
     });
 }

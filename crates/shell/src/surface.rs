@@ -3,7 +3,7 @@
 use crate::state::{Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
-use smooth_compose::glass::{fade, go, scale, zoom};
+use smooth_compose::glass::{fade, go, scale, span, zoom};
 use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
@@ -292,11 +292,9 @@ impl Page {
         }
     }
 
-    /// The list that was there fades out under the new one, then goes.
-    fn retire(&mut self, cx: &Cx, old: Body) -> Result<()> {
-        let out = cx.motion.content_out();
-        fade(&old.clip, None, 0.0, out, Duration::ZERO)?;
-        self.gone.push((self.root.clone(), old.clip.cast()?, Instant::now() + out));
+    /// Remove the previous list before revealing the replacement.
+    fn retire(&mut self, old: Body) -> Result<()> {
+        self.drop_part(&old.clip);
         Ok(())
     }
 
@@ -330,9 +328,9 @@ impl Page {
                     let mut b = Body::new(cx, &self.root, area, total)?;
                     if swap {
                         b.scroll = 0.0;
-                        fade(&b.clip, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
+                        enter(&b.clip, area.x * k, (area.y + 8.0) * k, area.y * k, cx.motion.content_in())?;
                         if let Some(old) = was {
-                            self.retire(cx, old)?;
+                            self.retire(old)?;
                         }
                     } else if let Some(old) = was {
                         self.drop_part(&old.clip);
@@ -348,7 +346,7 @@ impl Page {
             None => {
                 if let Some(b) = self.body.take() {
                     if swap {
-                        self.retire(cx, b)?;
+                        self.retire(b)?;
                     } else {
                         self.drop_part(&b.clip);
                     }
@@ -757,10 +755,6 @@ impl Page {
         }
     }
 
-    fn leave(&self, time: Duration) -> Result<()> {
-        fade(&self.root, None, 0.0, time, Duration::ZERO)?;
-        fade(&self.above, None, 0.0, time, Duration::ZERO)
-    }
     fn remove(&self, glass: &Glass) {
         let _ = glass.content.Children().and_then(|c| c.Remove(&self.root));
         let _ = glass.above.Children().and_then(|c| c.Remove(&self.above));
@@ -784,7 +778,6 @@ pub struct Surface {
     pub swapped: bool,
     pub glass: Glass,
     pub page: Page,
-    old: Vec<(Page, Instant)>,
     /// Where it is or is heading, in units of the interface.
     pub rect: Rect,
 }
@@ -798,7 +791,7 @@ impl Surface {
         }
         glass.style(style, &cx.st.pal)?;
         glass.set_anchor(anchor.0, anchor.1)?;
-        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
+        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass)?, glass, rect: r };
         s.glass.move_to(s.shape(cx, r), None)?;
         s.page.paint(cx, &s.glass, what, r, false)?;
         Ok(s)
@@ -836,19 +829,15 @@ impl Surface {
                 next.ring = Some(f);
             }
             next.paint(cx, &self.glass, what, r, false)?;
-            let (out, into) = (cx.motion.content_out(), cx.motion.content_in());
+            let into = cx.motion.content_in();
+            self.glass.enter_content(if into.is_zero() { 0.0 } else { 8.0 * cx.scale }, 0.0, into)?;
             if !into.is_zero() {
-                let (ax, ay) = self.glass.anchor();
                 for v in [&next.root, &next.above] {
-                    fade(v, Some(0.0), 1.0, into, out.mul_f32(0.5))?;
-                    // It opens up together with the glass.
-                    v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;
-                    zoom(v, Some(0.95), 1.0, into * 3)?;
+                    fade(v, Some(0.0), 1.0, into, Duration::ZERO)?;
                 }
             }
             let was = std::mem::replace(&mut self.page, next);
-            was.leave(out)?;
-            self.old.push((was, Instant::now() + out));
+            was.remove(&self.glass);
         } else if sized || other || dirty & views::topics(what) != 0 {
             self.page.paint(cx, &self.glass, what, r, false)?;
         }
@@ -858,9 +847,6 @@ impl Surface {
     /// Colours or sizes changed: start over, without a transition.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {
         self.glass.style(style, &cx.st.pal)?;
-        for (p, _) in self.old.drain(..) {
-            p.remove(&self.glass);
-        }
         let mut next = Page::new(cx, &self.glass)?;
         next.paint(cx, &self.glass, &self.what, self.rect, false)?;
         if let (Some(b), Some(old)) = (&mut next.body, &self.page.body) {
@@ -874,17 +860,27 @@ impl Surface {
         self.rect.contains(x, y).then_some((x - self.rect.x, y - self.rect.y))
     }
     pub fn tick(&mut self, now: Instant) -> Option<Instant> {
-        let glass = &self.glass;
-        self.old.retain(|(p, t)| {
-            if now >= *t {
-                p.remove(glass);
-            }
-            now < *t
-        });
         let a = self.glass.tick(now).ok().flatten();
         let b = self.page.tick(now);
-        self.old.iter().map(|o| o.1).chain(a).chain(b).min()
+        a.into_iter().chain(b).min()
     }
+}
+
+/// Entering tab/page content follows the same single-panel fade and short upward settle.
+fn enter(v: &impl Interface, x: f32, from_y: f32, to_y: f32, time: Duration) -> Result<()> {
+    let visual: Visual = v.cast()?;
+    if time.is_zero() {
+        visual.SetOffset(Vector3 { X: x, Y: to_y, Z: 0.0 })?;
+        return fade(&visual, Some(1.0), 1.0, Duration::ZERO, Duration::ZERO);
+    }
+    visual.SetOffset(Vector3 { X: x, Y: from_y, Z: 0.0 })?;
+    fade(&visual, Some(0.0), 1.0, time, Duration::ZERO)?;
+    let compositor = visual.Compositor()?;
+    let animation = compositor.CreateScalarKeyFrameAnimation()?;
+    animation.InsertKeyFrame(0.0, from_y)?;
+    animation.InsertKeyFrameWithEasingFunction(1.0, to_y, &compositor.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1.0 }, Vector2 { X: 0.3, Y: 1.0 })?)?;
+    animation.SetDuration(span(time.max(Duration::from_millis(1))))?;
+    visual.StartAnimation(h!("Offset.Y"), &animation)
 }
 
 #[cfg(test)]

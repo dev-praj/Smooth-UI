@@ -14,7 +14,7 @@ const LIST: f32 = 186.0;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
-    [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications, Tab::Notes)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
+    [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications, Tab::Notes), (true, Tab::Agent)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
 }
 /// The tab on show; the chosen one may have been switched off.
 fn tab(st: &State) -> Option<Tab> {
@@ -87,6 +87,7 @@ pub fn draw(ui: &mut Ui) {
                     Tab::Stash => (tr("Stash"), 0),
                     Tab::Todo => (tr("To do"), st.todos.iter().filter(|t| !t.done).count()),
                     Tab::Notes => (tr("Notifications"), st.unread()),
+                    Tab::Agent => (tr("AI Agent"), 0),
                 };
                 (if n > 0 { format!("{name}  {n}") } else { name.to_string() }, t == on, Act::Tab(t))
             })
@@ -100,7 +101,9 @@ pub fn draw(ui: &mut Ui) {
             list.cut_bottom(6.0);
         }
         let rows = rows(st, on);
-        if rows == 0 {
+        if on == Tab::Agent {
+            ui.out.body = Some((list, super::agent_accounts::home_height(st)));
+        } else if rows == 0 {
             match on {
                 Tab::Stash => ui.empty(list, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you")),
                 Tab::Todo => ui.empty(list, g::TODO, tr("All done"), tr("Write down what you must not forget")),
@@ -110,6 +113,7 @@ pub fn draw(ui: &mut Ui) {
                     ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
                 }
                 Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
+                Tab::Agent => {}
             }
         } else {
             let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
@@ -252,6 +256,7 @@ fn rows(st: &State, t: Tab) -> usize {
         Tab::Stash => st.stash.items.len(),
         Tab::Todo => st.todos.len(),
         Tab::Notes => st.notes.len(),
+        Tab::Agent => st.agent_provider.map_or(3, |id| super::agent_accounts::count(st, id)),
     }
 }
 fn row_height(t: Tab) -> f32 {
@@ -259,6 +264,7 @@ fn row_height(t: Tab) -> f32 {
         Tab::Stash => 46.0,
         Tab::Todo => 36.0,
         Tab::Notes => 62.0,
+        Tab::Agent => 62.0,
     }
 }
 pub fn ago(st: &State, utc: i64) -> String {
@@ -275,6 +281,10 @@ pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let Some(t) = tab(st) else { return };
     let mut a = ui.p.area();
+    if t == Tab::Agent {
+        super::agent_accounts::home(ui, a);
+        return;
+    }
     let h = row_height(t);
     match t {
         Tab::Stash => {
@@ -341,6 +351,7 @@ pub fn body(ui: &mut Ui) {
             }
             ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
         }
+        Tab::Agent => unreachable!(),
     }
 }
 

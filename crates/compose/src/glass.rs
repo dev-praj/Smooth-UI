@@ -114,7 +114,7 @@ impl Glass {
     pub fn new(gfx: &Rc<Gfx>, overlay: (f32, f32)) -> Result<Glass> {
         let c = &gfx.compositor;
         let props = c.CreatePropertySet()?;
-        for n in NAMES.iter().chain(&[h!("ax"), h!("ay")]) {
+        for n in NAMES.iter().chain(&[h!("ax"), h!("ay"), h!("ty")]) {
             props.InsertScalar(n, 0.0)?;
         }
         let expr = |e: &HSTRING| -> Result<ExpressionAnimation> {
@@ -270,9 +270,25 @@ impl Glass {
     /// edge the content stays on that edge and is only uncovered.
     pub fn pin(&self, v: &ContainerVisual, w: f32, h: f32) -> Result<()> {
         v.SetSize(Vector2 { X: w, Y: h })?;
-        let x = self.gfx.compositor.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3(g.px - {w} * g.ax, g.py - {h} * g.ay, 0)")))?;
+        let x = self.gfx.compositor.CreateExpressionAnimationWithExpression(&pin_offset(w, h))?;
         x.SetReferenceParameter(h!("g"), &self.props)?;
         v.StartAnimation(h!("Offset"), &x)
+    }
+
+    /// Move pinned page content a little as it enters without replacing its glass position binding.
+    pub fn enter_content(&self, from_y: f32, to_y: f32, time: Duration) -> Result<()> {
+        let name = h!("ty");
+        if time.is_zero() {
+            self.props.InsertScalar(name, to_y)?;
+            return put(&self.props, name, to_y);
+        }
+        self.props.InsertScalar(name, from_y)?;
+        let c = &self.gfx.compositor;
+        let animation = c.CreateScalarKeyFrameAnimation()?;
+        animation.InsertKeyFrame(0.0, from_y)?;
+        animation.InsertKeyFrameWithEasingFunction(1.0, to_y, &ease(c)?)?;
+        animation.SetDuration(span(time))?;
+        self.props.StartAnimation(name, &animation)
     }
 
     fn numbers(&self, s: Shape) -> [f32; 5] {
@@ -398,6 +414,10 @@ impl Glass {
     }
 }
 
+fn pin_offset(w: f32, h: f32) -> HSTRING {
+    HSTRING::from(format!("Vector3(g.px - {w} * g.ax, g.py - {h} * g.ay + g.ty, 0)"))
+}
+
 /// Run one number on a spring in the compositor, starting from where it is and how fast it moves.
 pub fn drive(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, now: Instant) -> Result<()> {
     let from = a.value(now);
@@ -495,4 +515,21 @@ pub fn scale(v: &impl Interface, from: Option<f32>, to: f32, on: Option<Spring>,
 /// Quick start, long soft landing.
 pub fn ease(c: &Compositor) -> Result<CubicBezierEasingFunction> {
     c.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1.0 }, Vector2 { X: 0.3, Y: 1.0 })
+}
+
+#[cfg(test)]
+mod pin_tests {
+    use super::pin_offset;
+
+    #[test]
+    fn home_quick_and_bar_content_keep_the_live_glass_binding_at_each_scale() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for (w, h) in [(456.0, 620.0), (384.0, 520.0), (68.0, 56.0)] {
+                let expression = pin_offset(w * scale, h * scale).to_string();
+                assert!(expression.contains("g.px -"), "{expression}");
+                assert!(expression.contains("g.py -"), "{expression}");
+                assert!(expression.contains("+ g.ty"), "{expression}");
+            }
+        }
+    }
 }

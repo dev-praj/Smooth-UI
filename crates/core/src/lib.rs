@@ -1,4 +1,5 @@
 //! Everything the shell decides without asking Windows. All of it is unit-tested.
+pub mod agent_accounts;
 pub mod agents;
 pub mod bubble;
 pub mod calc;
@@ -8,13 +9,11 @@ pub mod date;
 pub mod edit;
 pub mod feeds;
 pub mod folder_styles;
-pub mod genie;
 pub mod i18n;
 pub mod ics;
 pub mod layout;
 pub mod looks;
 pub mod quickadd;
-pub mod release;
 pub mod removal;
 pub mod search;
 pub mod stash;

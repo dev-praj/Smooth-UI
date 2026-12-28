@@ -33,6 +33,15 @@ impl Look {
     }
 }
 
+/// Picks the appearance saved for a folder name.
+pub fn look_for(name: &str, important: &[String], important_look: Look, other_look: Look) -> Look {
+    if important.iter().any(|n| n.to_lowercase() == name.to_lowercase()) {
+        important_look
+    } else {
+        other_look
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -127,5 +136,12 @@ mod tests {
         assert!(!settings.enabled);
         assert_eq!(settings.important_look, Look::CrimsonInk);
         assert_eq!(settings.other_look, Look::Obsidian);
+    }
+
+    #[test]
+    fn saved_importance_selects_the_matching_look() {
+        let important = vec!["Projects".to_string()];
+        assert_eq!(look_for("projects", &important, Look::CrimsonInk, Look::Obsidian), Look::CrimsonInk);
+        assert_eq!(look_for("Downloads", &important, Look::CrimsonInk, Look::Obsidian), Look::Obsidian);
     }
 }

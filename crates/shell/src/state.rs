@@ -7,7 +7,6 @@ use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
-use smooth_core::release::{Release, Version};
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
@@ -31,8 +30,6 @@ pub enum What {
     Clips,
     /// The screenshot that was just taken.
     Shot,
-    /// A new version, and what is new in it.
-    Update,
     Switcher,
     Quick(Quick),
     Widget(Island),
@@ -86,10 +83,12 @@ pub enum Page {
     Feeds,
     Explorer,
     FolderStyles,
+    Agent,
     Privacy,
 }
 impl Page {
-    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Explorer, Page::FolderStyles, Page::Privacy];
+    pub const ALL: [Page; 13] =
+        [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Explorer, Page::FolderStyles, Page::Agent, Page::Privacy];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,7 +97,10 @@ pub enum Tab {
     Stash,
     Todo,
     Notes,
+    Agent,
 }
+
+pub use smooth_core::agent_accounts::Provider as AgentProvider;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
@@ -228,14 +230,15 @@ pub enum Act {
     Set(Change),
     Autostart(bool),
     Claude(Claude),
-    /// Ask for a new version now.
-    LookForUpdate,
-    Update,
     ColorPicker,
     Quit,
     RestartExplorer,
     FolderStylesApply,
     FolderStylesRestore,
+    AgentProvider(Option<AgentProvider>),
+    AgentAdd(AgentProvider),
+    AgentRemove(String),
+    AgentRefresh,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -284,36 +287,6 @@ pub enum To {
     Sender,
     /// A thread of T3 Code.
     Thread(String),
-    Update,
-}
-
-/// What is known about new versions.
-#[derive(Clone, Debug, Default)]
-pub struct Update {
-    /// The newest one, which may be the one that is running.
-    pub release: Option<Release>,
-    pub stage: Stage,
-    /// When GitHub answered last, in local time.
-    pub looked: Option<i64>,
-}
-#[derive(Clone, Debug, Default, PartialEq)]
-pub enum Stage {
-    #[default]
-    Rest,
-    Looking,
-    Fetching(f32),
-    /// In place; this copy is about to end.
-    Ready,
-    Failed(String),
-}
-impl Update {
-    /// A version newer than this one.
-    pub fn newer(&self) -> Option<&Release> {
-        self.release.as_ref().filter(|r| r.version > Version::own())
-    }
-    pub fn busy(&self) -> bool {
-        matches!(self.stage, Stage::Fetching(_) | Stage::Ready)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -412,7 +385,6 @@ pub struct State {
     pub accounts: Vec<Plan>,
     pub found: crate::jobs::Found,
     pub github: Vec<(Date, u8, u32)>,
-    pub update: Update,
     pub wallpaper: Option<Rc<Bitmap>>,
     pub wallpapers: Vec<String>,
     pub recent: Vec<(String, String)>,
@@ -439,8 +411,16 @@ pub struct State {
     pub claude_ready: bool,
     pub autostart: bool,
     pub folder_styles_folders: Option<Vec<String>>,
+    pub folder_styles_listing: bool,
     pub folder_styles_loading: bool,
+    pub folder_styles_pending: bool,
     pub folder_styles_failures: Vec<String>,
+    pub agent_provider: Option<AgentProvider>,
+    pub agent_accounts: Vec<smooth_core::agent_accounts::Account>,
+    pub agent_usage: HashMap<String, smooth_core::agent_accounts::Usage>,
+    pub agent_accounts_loading: bool,
+    pub agent_accounts_error: Option<String>,
+    pub agent_accounts_checked: Option<i64>,
 }
 
 impl State {
@@ -500,7 +480,6 @@ impl State {
             accounts: vec![],
             found: Default::default(),
             github: vec![],
-            update: Update::default(),
             wallpaper: None,
             wallpapers: vec![],
             recent: vec![],
@@ -522,8 +501,16 @@ impl State {
             claude_ready: false,
             autostart: false,
             folder_styles_folders: None,
+            folder_styles_listing: false,
             folder_styles_loading: false,
+            folder_styles_pending: false,
             folder_styles_failures: vec![],
+            agent_provider: None,
+            agent_accounts: vec![],
+            agent_usage: Default::default(),
+            agent_accounts_loading: false,
+            agent_accounts_error: None,
+            agent_accounts_checked: None,
         }
     }
     pub fn today(&self) -> Date {

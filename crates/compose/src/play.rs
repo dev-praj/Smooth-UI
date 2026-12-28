@@ -194,55 +194,6 @@ pub fn fly(gfx: &Rc<Gfx>, b: &Bitmap, k: f32, from: Rect, to: Rect, radius: f32,
     Ok(v)
 }
 
-/// A cropped horizontal piece of the captured picture and where it will land.
-pub struct GenieStrip {
-    pub source: Rect,
-    pub from: Rect,
-    pub middle: Rect,
-    pub to: Rect,
-}
-
-/// A window picture folded into its icon by the compositor.
-pub struct Genie {
-    pub visual: ContainerVisual,
-    _strips: Vec<crate::Layer>,
-}
-
-/// Build all strip surfaces once; only their compositor properties move afterwards.
-pub fn genie(gfx: &Rc<Gfx>, b: &Bitmap, strips: &[GenieStrip], reverse: bool, time: Duration) -> Result<Genie> {
-    let visual = gfx.compositor.CreateContainerVisual()?;
-    let ease = gfx.compositor.CreateCubicBezierEasingFunction(Vector2 { X: 0.2, Y: 0.85 }, Vector2 { X: 0.3, Y: 1.0 })?;
-    let mut layers = Vec::with_capacity(strips.len());
-    for strip in strips {
-        let layer = gfx.layer()?;
-        let src_y = strip.source.y;
-        layer.paint(b.w as f32, strip.source.h, 1.0, |p| p.image(b, Rect { x: 0.0, y: -src_y, w: b.w as f32, h: b.h as f32 }, 0.0, 1.0))?;
-        let start = if reverse { strip.to } else { strip.from };
-        layer.visual.SetOffset(Vector3 { X: start.x, Y: start.y, Z: 0.0 })?;
-        let sx = start.w / strip.source.w.max(0.01);
-        let sy = start.h / strip.source.h.max(0.01);
-        layer.visual.SetScale(Vector3 { X: sx, Y: sy, Z: 1.0 })?;
-        layer.visual.SetCenterPoint(Vector3 { X: 0.0, Y: 0.0, Z: 0.0 })?;
-        let (first, middle, last) = if reverse { (strip.to, strip.middle, strip.from) } else { (strip.from, strip.middle, strip.to) };
-        for (prop, a, m, z) in [
-            (h!("Offset.X"), first.x, middle.x, last.x),
-            (h!("Offset.Y"), first.y, middle.y, last.y),
-            (h!("Scale.X"), first.w / strip.source.w.max(0.01), middle.w / strip.source.w.max(0.01), last.w / strip.source.w.max(0.01)),
-            (h!("Scale.Y"), first.h / strip.source.h.max(0.01), middle.h / strip.source.h.max(0.01), last.h / strip.source.h.max(0.01)),
-        ] {
-            let animation = gfx.compositor.CreateScalarKeyFrameAnimation()?;
-            animation.InsertKeyFrame(0.0, a)?;
-            animation.InsertKeyFrameWithEasingFunction(0.5, m, &ease)?;
-            animation.InsertKeyFrameWithEasingFunction(1.0, z, &ease)?;
-            animation.SetDuration(span(time))?;
-            layer.visual.StartAnimation(prop, &animation)?;
-        }
-        visual.Children()?.InsertAtTop(&layer.visual)?;
-        layers.push(layer);
-    }
-    Ok(Genie { visual, _strips: layers })
-}
-
 /// Light that spreads from the point of a click inside a rounded place. Stays for `time`.
 pub fn bloom(gfx: &Gfx, r: Rect, radius: f32, at: (f32, f32), col: Color, time: Duration) -> Result<ContainerVisual> {
     let c = &gfx.compositor;

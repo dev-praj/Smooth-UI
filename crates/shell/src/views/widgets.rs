@@ -30,7 +30,9 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
-            Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
+            Island::Ai => {
+                (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() && st.agent_accounts.is_empty() { 210.0 } else { plans_height(st) + agent_limits_height(st) - 10.0 }).min(max).min(620.0))
+            }
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
@@ -280,6 +282,25 @@ fn plans_height(st: &State) -> f32 {
     plans(st).map(|p| plan_height(p, utc(st))).sum()
 }
 
+fn agent_limits_height(st: &State) -> f32 {
+    crate::views::agent_accounts::PROVIDERS
+        .iter()
+        .map(|provider| {
+            let count = st.agent_accounts.iter().filter(|account| account.provider == provider.id).count();
+            let rows: f32 = st
+                .agent_accounts
+                .iter()
+                .filter(|account| account.provider == provider.id)
+                .map(|account| {
+                    let windows = st.agent_usage.get(&account.id).map_or(0, |usage| usage.limits.len());
+                    66.0 + windows as f32 * 21.0
+                })
+                .sum();
+            28.0 + if count == 0 { 30.0 } else { rows }
+        })
+        .sum()
+}
+
 fn limits(ui: &mut Ui, mut a: Rect) {
     let st = ui.st;
     let gear = rect(a.right() - 26.0, a.y - 3.0, 30.0, 30.0);
@@ -289,13 +310,13 @@ fn limits(ui: &mut Ui, mut a: Rect) {
     title(ui, &mut a, tr("AI limits"), "");
     ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Ai)));
     a.cut_top(4.0);
-    if plans(st).next().is_none() {
+    if plans(st).next().is_none() && st.agent_accounts.is_empty() {
         let foot = a.cut_bottom(36.0);
         ui.empty(a, g::BOLT, tr("No numbers yet"), tr("Choose where they should come from"));
         ui.button(foot, None, tr("Choose sources"), Kind::Normal, Act::Open(What::Settings(Page::Ai)));
         return;
     }
-    ui.out.body = Some((a, plans_height(st)));
+    ui.out.body = Some((a, plans_height(st) + agent_limits_height(st)));
 }
 fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
     let (st, c, now) = (ui.st, ui.c, utc(ui.st));
@@ -523,6 +544,42 @@ pub fn body(ui: &mut Ui, w: &What) {
         for p in &all {
             let r = a.cut_top(plan_height(p, utc(st)));
             plan(ui, rect(r.x, r.y, r.w, r.h - 10.0), p);
+        }
+        for provider in crate::views::agent_accounts::PROVIDERS {
+            let heading = a.cut_top(28.0);
+            ui.text(tr(provider.name), heading, 13.0, 600, ui.c.text);
+            let mut accounts: Vec<_> = st
+                .agent_accounts
+                .iter()
+                .filter(|account| account.provider == provider.id)
+                .cloned()
+                .map(|account| {
+                    let usage = st.agent_usage.get(&account.id).cloned().unwrap_or_else(|| smooth_core::agent_accounts::Usage::unavailable(tr("Unavailable"), None));
+                    (account, usage)
+                })
+                .collect();
+            smooth_core::agent_accounts::sort(&mut accounts);
+            if accounts.is_empty() {
+                ui.text(tr("No accounts connected"), a.cut_top(30.0), 11.5, 400, ui.c.dim);
+            } else {
+                for (account, usage) in accounts {
+                    let height = 66.0;
+                    let row = a.cut_top(height);
+                    crate::views::agent_accounts::real_account(ui, row, &account, Some(&usage));
+                    for limit in &usage.limits {
+                        let mut line = a.cut_top(21.0);
+                        let reset = limit.reset_at.map(|at| at - utc(st)).filter(|remaining| *remaining > 0).map(|remaining| tr("resets in {}").replace("{}", &span(remaining)));
+                        let label = reset.map_or_else(|| limit.name.clone(), |reset| format!("{} · {reset}", limit.name));
+                        ui.text(&label, line, 10.5, 400, ui.c.dim);
+                        if let Some(remaining) = limit.remaining_percent {
+                            ui.right(&percent(remaining / 100.0), line.cut_right(50.0), 10.5, 600, ui.c.text);
+                            let bar = rect(line.x, line.bottom() - 5.0, line.w - 58.0, 4.0);
+                            ui.p.fill(bar, 2.0, ui.c.track);
+                            ui.p.fill(rect(bar.x, bar.y, bar.w * remaining.clamp(0.0, 100.0) / 100.0, bar.h), 2.0, ui.c.accent);
+                        }
+                    }
+                }
+            }
         }
         return;
     }

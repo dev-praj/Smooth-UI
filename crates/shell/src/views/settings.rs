@@ -29,6 +29,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
         Page::Explorer => (g::FOLDER, tr("File window")),
         Page::FolderStyles => (g::FOLDER, tr("Folder styles")),
+        Page::Agent => (g::BOLT, tr("AI Agent")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
     }
 }
@@ -44,7 +45,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     ui.text(smooth_core::APP, top, 15.0, 600, c.text);
     nav.cut_top(6.0);
     for x in Page::ALL {
-        let r = nav.cut_top(40.0).inset(0.0, 1.5);
+        let r = nav.cut_top(38.0).inset(0.0, 1.5);
         let on = x == p;
         let (gl, name) = page(x);
         if on {
@@ -63,7 +64,9 @@ pub fn draw(ui: &mut Ui, p: Page) {
     ui.text(page(p).1, head, 20.0, 600, c.text);
     a.cut_top(8.0);
     // Measure the page by laying it out without painting.
-    let h = {
+    let h = if p == Page::Agent {
+        ui.st.agent_provider.map_or(3.0 * 72.0 + 36.0, |id| super::agent_accounts::count(ui.st, id) as f32 * 74.0 + 156.0)
+    } else {
         let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true };
         rows(&mut l, p);
         1e5 - l.a.h
@@ -73,6 +76,10 @@ pub fn draw(ui: &mut Ui, p: Page) {
 
 pub fn body(ui: &mut Ui, p: Page) {
     let a = ui.p.area();
+    if p == Page::Agent {
+        super::agent_accounts::settings(ui, a);
+        return;
+    }
     rows(&mut List { ui, a, dry: false }, p);
 }
 
@@ -519,7 +526,7 @@ fn rows(l: &mut List, p: Page) {
                         );
                     }
                 }
-                None if st.folder_styles_loading => l.note(tr("Loading Desktop folders")),
+                None if st.folder_styles_listing => l.note(tr("Loading Desktop folders")),
                 None => {}
             }
             for failed in &st.folder_styles_failures {
@@ -528,13 +535,14 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Desktop folders"), "", tr("Apply"), Act::FolderStylesApply);
             l.button(tr("Restore styles"), "", tr("Restore"), Act::FolderStylesRestore);
         }
+        Page::Agent => {}
         Page::Privacy => {
             l.section(tr("What stays here"));
             l.note(tr("There is no account and no tracking. Notes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
             l.note(tr("Login codes are forgotten when Smooth closes, unless you pin one. Notifications are only read while the home panel, the pill or login codes need them."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
-            l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
+            l.note(tr("Weather uses Open-Meteo. Calendars use the addresses you add. GitHub supplies public contributions. Web searches open in your browser."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
     }

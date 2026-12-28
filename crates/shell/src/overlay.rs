@@ -7,7 +7,7 @@ use crate::ui::{Ctx, Spot};
 use crate::views;
 use crate::win;
 use smooth_compose::parts::{Frame, Lens};
-use smooth_compose::play::{Away, Carrier, Genie, GenieStrip, Held, Touch};
+use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
 use smooth_core::config::{Edge, Island};
 use smooth_core::{rect, Rect};
@@ -56,7 +56,7 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
 /// The island that normally expands, even when the panel is set to float.
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
-        What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
+        What::Home | What::Start | What::Code | What::Clips | What::Shot => Some(Island::Pill),
         What::Quick(_) => Some(Island::Status),
         _ => None,
     }
@@ -175,14 +175,6 @@ pub struct Overlay {
     /// Something is full screen here, and the edge belongs to it.
     kept_off: bool,
     hide_at: Option<Instant>,
-    genies: Vec<GenieFlight>,
-    genie_showed: bool,
-}
-
-struct GenieFlight {
-    hwnd: isize,
-    visual: Genie,
-    until: Instant,
 }
 
 impl Overlay {
@@ -244,8 +236,6 @@ impl Overlay {
             unseen: false,
             kept_off: false,
             hide_at: None,
-            genies: vec![],
-            genie_showed: false,
         };
         win::visible(show, true);
         win::visible(input, true);
@@ -702,81 +692,6 @@ impl Overlay {
         self.bar.iter().find(|b| b.0 == i).map(|b| b.1.rect)
     }
 
-    /// Start a compositor-only strip flight on this monitor. Coordinates are physical pixels local to it.
-    pub fn genie(&mut self, hwnd: isize, app_id: Option<&str>, b: &Bitmap, from: Rect, reverse: bool, time: Duration) -> bool {
-        if time.is_zero() || from.w <= 0.0 || from.h <= 0.0 {
-            return false;
-        }
-        let icon = self.icon_target(app_id);
-        let from = rect(from.x, from.y, from.w, from.h);
-        let strips = smooth_core::genie::strips(from, icon, 72)
-            .into_iter()
-            .map(|s| GenieStrip { source: rect(0.0, s.from.y - from.y, from.w, s.from.h), from: s.from, middle: s.middle, to: s.to })
-            .collect::<Vec<_>>();
-        let Ok(visual) = smooth_compose::play::genie(&self.gfx, b, &strips, reverse, time) else { return false };
-        let root = visual.visual.clone();
-        let mut old = vec![];
-        self.genies.retain(|g| {
-            if g.hwnd == hwnd {
-                old.push(g.visual.visual.clone());
-                false
-            } else {
-                true
-            }
-        });
-        for v in old {
-            let _ = self.panels.Children().and_then(|children| children.Remove(&v));
-        }
-        if self.panels.Children().and_then(|children| children.InsertAtTop(&root)).is_err() {
-            return false;
-        }
-        if self.side == Side::Gone {
-            self.hide_at = None;
-            win::visible(self.show, true);
-            win::raise(self.show);
-            self.genie_showed = true;
-        }
-        self.genies.push(GenieFlight { hwnd, visual, until: Instant::now() + time });
-        true
-    }
-
-    fn icon_target(&self, app_id: Option<&str>) -> Rect {
-        let key = self.bar.iter().find(|(i, _)| *i == Island::Apps).and_then(|(_, s)| {
-            let id = app_id?;
-            if !self.side.shows(Island::Apps) {
-                return None;
-            }
-            let icon = s.page.out.sprites.iter().find(|p| p.key == id)?.r;
-            Some(px(icon.offset(s.rect.x, s.rect.y), self.scale))
-        });
-        if let Some(r) = key {
-            return r;
-        }
-        let center = self.island(Island::Apps).map(|r| r.center(38.0, 34.0)).unwrap_or_else(|| rect((self.ctx.w - 38.0) / 2.0, self.ctx.h - 42.0, 38.0, 34.0));
-        px(center, self.scale)
-    }
-
-    pub fn cancel_genie(&mut self, hwnd: isize) {
-        let mut removed = vec![];
-        self.genies.retain(|g| {
-            if g.hwnd == hwnd {
-                removed.push(g.visual.visual.clone());
-                false
-            } else {
-                true
-            }
-        });
-        for v in removed {
-            let _ = self.panels.Children().and_then(|children| children.Remove(&v));
-        }
-        if self.genies.is_empty() && self.genie_showed {
-            self.genie_showed = false;
-            if self.side == Side::Gone {
-                win::visible(self.show, false);
-            }
-        }
-    }
-
     /// The pointer is over the apps, at `x` in units of the interface, or no longer there.
     pub fn magnify(&self, x: Option<f32>, motion: Motion) {
         let _ = match x {
@@ -998,25 +913,6 @@ impl Overlay {
             now < *t
         });
         soon(self.fading_drags.iter().map(|f| f.1).min());
-        let mut finished = vec![];
-        self.genies.retain(|g| {
-            if now >= g.until {
-                finished.push(g.visual.visual.clone());
-                false
-            } else {
-                true
-            }
-        });
-        for v in finished {
-            let _ = self.panels.Children().and_then(|children| children.Remove(&v));
-        }
-        soon(self.genies.iter().map(|g| g.until).min());
-        if self.genies.is_empty() && self.genie_showed {
-            self.genie_showed = false;
-            if self.side == Side::Gone {
-                win::visible(self.show, false);
-            }
-        }
         if self.hide_at.is_some_and(|t| now >= t) {
             self.hide_at = None;
             win::visible(self.show, false);
@@ -1095,7 +991,7 @@ mod tests {
         let mut st = State::new(Default::default(), look);
         for floating in [false, true, false] {
             st.cfg.bar.floating_panels = floating;
-            for what in [What::Start, What::Home, What::Clips, What::Code, What::Shot, What::Update] {
+            for what in [What::Start, What::Home, What::Clips, What::Code, What::Shot] {
                 assert_eq!(grows_from(&st, &what), (!floating).then_some(Island::Pill));
             }
             assert_eq!(grows_from(&st, &What::Quick(Quick::Main)), (!floating).then_some(Island::Status));
