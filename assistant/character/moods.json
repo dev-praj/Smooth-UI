@@ -1,0 +1,24 @@
+{
+  "name": "Macha",
+  "moods": {
+    "idle":       {"color":"#e6e9ee","tint":0.0,"eye":"pill"},
+    "surprised":  {"color":"#e6e9ee","tint":0.0,"eye":"dot"},
+    "thinking":   {"color":"#8b5cf6","tint":0.72,"eye":"pill","badge":"dots"},
+    "searching":  {"color":"#6366f2","tint":0.72,"eye":"pill","badge":"dots"},
+    "working":    {"color":"#3b9eff","tint":0.72,"eye":"pill","badge":"dots"},
+    "speaking":   {"color":"#e6e9ee","tint":0.0,"eye":"pill"},
+    "approval":   {"color":"#f5a624","tint":0.78,"eye":"wide","badge":"bang"},
+    "question":   {"color":"#22d3ee","tint":0.75,"eye":"pill","badge":"question"},
+    "error":      {"color":"#f4505e","tint":0.78,"eye":"flat","badge":"dot"},
+    "finished":   {"color":"#34d499","tint":0.35,"eye":"happy","badge":"dot"},
+    "ratelimit":  {"color":"#fb923c","tint":0.72,"eye":"tired","badge":"dot"},
+    "sleeping":   {"color":"#94a2b8","tint":0.32,"eye":"closed"},
+    "dizzy":      {"color":"#f472b6","tint":0.7,"eye":"spiral"},
+    "love":       {"color":"#e6e9ee","tint":0.0,"eye":"heart"},
+    "proud":      {"color":"#e6e9ee","tint":0.0,"eye":"star"},
+    "wink":       {"color":"#e6e9ee","tint":0.0,"eye":"wink"},
+    "yawn":       {"color":"#e6e9ee","tint":0.0,"eye":"tired"},
+    "happy":      {"color":"#e6e9ee","tint":0.0,"eye":"happy"},
+    "annoyed":    {"color":"#e6e9ee","tint":0.0,"eye":"flat"}
+  }
+}

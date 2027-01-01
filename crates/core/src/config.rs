@@ -92,6 +92,7 @@ impl Engine {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Island {
+    Assistant,
     Status,
     Pill,
     Apps,
@@ -109,6 +110,7 @@ pub enum Island {
 
 impl Island {
     pub const ALL: &'static [Island] = &[
+        Island::Assistant,
         Island::Status,
         Island::Pill,
         Island::Apps,
@@ -125,7 +127,7 @@ impl Island {
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
-        matches!(self, Island::Pill | Island::Apps | Island::Status)
+        matches!(self, Island::Assistant | Island::Pill | Island::Apps | Island::Status)
     }
 }
 
@@ -149,6 +151,7 @@ pub struct Config {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct General {
+    pub voice_assistant: bool,
     /// `auto`, or the code of one of the languages in `i18n`.
     pub language: String,
     pub name: String,
@@ -216,7 +219,7 @@ impl Bar {
             self.tray_pins.push(key.to_owned());
             if !self.order.contains(&Island::Tray) {
                 let at = self.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
-                self.order.insert(at, Island::Tray);
+                self.order.insert(at.max(1).min(self.order.len()), Island::Tray);
             }
         }
     }
@@ -313,6 +316,7 @@ pub struct Explorer {
 impl Default for General {
     fn default() -> Self {
         Self {
+            voice_assistant: false,
             language: crate::i18n::AUTO.into(),
             name: String::new(),
             size: Size::Normal,
@@ -347,7 +351,7 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            order: vec![Assistant, Disk, Memory, Cpu, Status, Pill, Apps, Ai],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -462,9 +466,11 @@ impl Config {
         if crate::i18n::find(&self.general.language).is_none() {
             self.general.language = crate::i18n::AUTO.into();
         }
+        self.bar.order.retain(|i| *i != Island::Assistant);
+        self.bar.order.insert(0, Island::Assistant);
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
-        for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
+        for (must, at) in [(Island::Pill, (self.bar.order.len() / 2).max(1)), (Island::Status, 1), (Island::Apps, usize::MAX)] {
             if !self.bar.order.contains(&must) {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
             }
@@ -522,6 +528,16 @@ mod tests {
     }
 
     #[test]
+    fn assistant_is_first_in_old_and_reordered_settings() {
+        for order in ["[\"status\", \"pill\", \"apps\"]", "[\"apps\", \"assistant\", \"pill\", \"assistant\", \"status\"]", "[\"apps\"]"] {
+            let c = Config::parse(&format!("[bar]\norder = {order}"));
+            assert_eq!(c.bar.order.first(), Some(&Island::Assistant));
+            assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Assistant).count(), 1);
+            assert!(!c.general.voice_assistant);
+        }
+    }
+
+    #[test]
     fn tray_pins_keep_their_order_and_their_place_on_the_bar() {
         let mut c = Config::parse("[bar]\norder = [\"status\", \"pill\", \"apps\"]");
         assert!(c.bar.tray_pins.is_empty() && !c.bar.order.contains(&Island::Tray));
@@ -532,7 +548,7 @@ mod tests {
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
         c.bar.toggle_tray_pin("app:chat:1");
         assert_eq!(c.bar.tray_pins, ["guid:2222"]);
-        c.bar.order.rotate_left(1);
+        c.bar.order[1..].rotate_left(1);
         c.bar.toggle_tray_pin("guid:2222");
         c.bar.toggle_tray_pin("app:chat:1");
         assert_eq!(c.bar.order.last(), Some(&Island::Tray));

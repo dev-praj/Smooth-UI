@@ -55,6 +55,32 @@ fn shortcut() -> PathBuf {
     folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Smooth.lnk")
 }
 
+/// Copy the assistant's distributable files when installing from a source tree.
+/// The environment must be created at its final path by setup.ps1.
+fn install_assistant() -> Done {
+    let Some(source) = smooth_platform::assistant::folder() else { return Ok(()) };
+    let dest = home().join("assistant");
+    if !source.join("wake.py").is_file() || source.canonicalize().ok().is_some_and(|p| Some(p) == dest.canonicalize().ok()) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&dest).map_err(wrong)?;
+    for name in
+        ["wake.py", "assistant.py", "events.py", "media.py", "system.py", "ducking.py", "requirements.txt", "setup.ps1", "README.md", "en_US-lessac-medium.onnx", "en_US-lessac-medium.onnx.json"]
+    {
+        std::fs::copy(source.join(name), dest.join(name)).map_err(wrong)?;
+    }
+    let characters = dest.join("character");
+    std::fs::create_dir_all(&characters).map_err(wrong)?;
+    for entry in std::fs::read_dir(source.join("character")).map_err(wrong)? {
+        let entry = entry.map_err(wrong)?;
+        let target = characters.join(entry.file_name());
+        if entry.file_type().map_err(wrong)?.is_file() && matches!(entry.path().extension().and_then(|e| e.to_str()), Some("json" | "png" | "webp" | "jpg")) && !target.exists() {
+            std::fs::copy(entry.path(), target).map_err(wrong)?;
+        }
+    }
+    Ok(())
+}
+
 /// Ask the running copy to leave, and wait until its file is free.
 fn stop(file: &Path) -> Done {
     call(Call::Quit);
@@ -75,6 +101,7 @@ pub fn install() -> Done {
     if from != to {
         stop(&to)?;
         std::fs::create_dir_all(home()).map_err(wrong)?;
+        install_assistant()?;
         std::fs::copy(&from, &to).map_err(wrong)?;
     }
     let path = to.to_string_lossy();

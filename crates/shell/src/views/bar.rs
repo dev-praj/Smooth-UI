@@ -72,7 +72,9 @@ pub fn draw(ui: &mut Ui, i: Island) {
     if let Some(whole) = whole(st, i) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
-        s.alt = Act::Open(What::Menu(Menu::Bar));
+        if i != Island::Assistant {
+            s.alt = Act::Open(What::Menu(Menu::Bar));
+        }
         s.detail = detail(st, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
@@ -139,6 +141,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
+        Island::Assistant => Some((tr("Voice assistant").into(), Act::Toggle(What::AssistantHistory))),
         Island::Status | Island::Apps | Island::Tray => None,
     }
 }
@@ -263,6 +266,18 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
     match i {
+        Island::Assistant => {
+            f.gap(4.0);
+            f.add(34.0, |ui, r| super::assistant::character(ui, r, st.assistant_mood));
+            if let Some(caption) = st.assistant_mood.caption() {
+                f.gap(4.0);
+                f.text(caption, 13.0, 600, c.text);
+                f.gap(10.0);
+            } else {
+                f.gap(4.0);
+            }
+            return;
+        }
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),

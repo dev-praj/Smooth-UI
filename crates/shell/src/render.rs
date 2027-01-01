@@ -86,6 +86,22 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "assistant-history" => {
+            st.assistant_mood = smooth_core::assistant::Mood::Idle;
+            st.assistant_history.turns = vec![
+                smooth_core::assistant::Turn { at: st.now - 90_000, user: "Open the calculator".into(), reply: "Sure! Opening calculator.".into() },
+                smooth_core::assistant::Turn { at: st.now - 120, user: "Find the weather forecast".into(), reply: "Here is the forecast.".into() },
+            ];
+            What::AssistantHistory
+        }
+        s if s.starts_with("assistant-") => {
+            use smooth_core::assistant::Event;
+            let value = s.strip_prefix("assistant-")?;
+            let json = serde_json::json!({"kind": "status", "value": value});
+            let Event::Status { value } = serde_json::from_value(json).ok()? else { return None };
+            st.assistant_mood = value;
+            What::Island(Island::Assistant)
+        }
         "home" => What::Home,
         "home-agent" => {
             st.tab = Tab::Agent;
@@ -474,7 +490,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk, Island::ShowDesktop];
+    cfg.bar.order = vec![Island::Assistant, Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk, Island::ShowDesktop];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];

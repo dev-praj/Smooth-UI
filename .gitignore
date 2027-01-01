@@ -1,4 +1,15 @@
 /target/
 *.pdb
 /out/
+assistant/.venv/
+assistant/**/__pycache__/
+assistant/**/*.pyc
+assistant/**/.env
+assistant/**/.env.*
+assistant/**/*history*
 *.exe
+*.msi
+*.msix
+*.appx
+dist/*Setup*
+desktop.ini

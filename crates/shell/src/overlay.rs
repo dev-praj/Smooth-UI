@@ -56,6 +56,7 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
 /// The island that normally expands, even when the panel is set to float.
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
+        What::AssistantHistory => Some(Island::Assistant),
         What::Home | What::Start | What::Code | What::Clips | What::Shot => Some(Island::Pill),
         What::Quick(_) => Some(Island::Status),
         _ => None,
@@ -75,6 +76,7 @@ pub enum Side {
     Panel,
     /// Nothing at all, and the window is gone too.
     Gone,
+    Assistant,
 }
 
 /// What decides about that.
@@ -95,14 +97,14 @@ impl Side {
             _ if !s.away || s.revealed || s.used => Side::Here,
             _ if s.news => Side::Pill,
             _ if s.middle => Side::Panel,
-            _ => Side::Gone,
+            _ => Side::Assistant,
         }
     }
     pub fn shows(self, i: Island) -> bool {
         match self {
             Side::Here => true,
-            Side::Pill => i == Island::Pill,
-            Side::Panel | Side::Gone => false,
+            Side::Pill => matches!(i, Island::Pill | Island::Assistant),
+            Side::Panel | Side::Gone | Side::Assistant => i == Island::Assistant,
         }
     }
 }
@@ -322,25 +324,31 @@ impl Overlay {
         let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
         let grown = panel.as_ref().and_then(|p| Some((grows_from(st, &p.what)?, views::size(st, &sh, self.ctx, &p.what))));
         let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
+        let assistant_right = places.iter().find(|(i, _)| *i == Island::Assistant).map_or(layout::MARGIN, |(_, r)| r.right() + layout::GAP);
         // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
         if matches!(panel.as_ref().map(|p| &p.what), Some(What::Quick(Quick::Tray))) {
             let old = self.surface(Slot::Bar(Island::Status)).filter(|s| s.what == What::Quick(Quick::Tray));
             if let (Some(old), Some((_, new))) = (old, places.iter().find(|p| p.0 == Island::Status)) {
                 let dx = old.rect.x - new.x;
                 places.retain_mut(|(i, r)| {
+                    if *i == Island::Assistant {
+                        return true;
+                    }
                     r.x += dx;
-                    *i == Island::Status || (r.x >= layout::MARGIN && r.right() <= self.ctx.w - layout::MARGIN)
+                    *i == Island::Status || (r.x >= assistant_right && r.right() <= self.ctx.w - layout::MARGIN)
                 });
             }
         }
         if self.alone {
             if let Some(p) = places.iter_mut().find(|p| p.0 == Island::Pill) {
-                p.1.x = ((self.ctx.w - p.1.w) / 2.0).round();
+                p.1.x = ((self.ctx.w - p.1.w) / 2.0).round().max(assistant_right);
             }
         }
         if let Some((i, x)) = shown.held {
             if let Some(p) = places.iter_mut().find(|p| p.0 == i) {
-                p.1.x = x - p.1.w / 2.0;
+                if i != Island::Assistant {
+                    p.1.x = (x - p.1.w / 2.0).max(assistant_right);
+                }
             }
         }
         let bottom = st.cfg.bar.edge == Edge::Bottom;
@@ -349,6 +357,8 @@ impl Overlay {
         let size = (self.m.w as f32, self.m.h as f32);
         let first = self.bar.is_empty();
         let unseen = std::mem::take(&mut self.unseen);
+        let assistant_resized =
+            self.bar.iter().find(|(i, _)| *i == Island::Assistant).is_some_and(|(_, s)| places.iter().find(|(i, _)| *i == Island::Assistant).is_some_and(|(_, r)| (r.w - s.rect.w).abs() > 0.1));
 
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {
@@ -361,6 +371,7 @@ impl Overlay {
                     // Growing swings a little, going back does not.
                     let spring = match panel {
                         _ if held || unseen => None,
+                        _ if assistant_resized => motion.retreat(),
                         None if r.w <= s.rect.w && r.h <= s.rect.h => motion.retreat(),
                         _ => motion.panel(),
                     };
@@ -380,6 +391,9 @@ impl Overlay {
                 }
                 None => {
                     let s = Surface::new(&cx, &self.style, size, &what, *r, edge)?;
+                    if *i == Island::Assistant {
+                        s.glass.set_anchor(0.0, edge.1)?;
+                    }
                     let c = Carrier::new(&self.gfx, &s.glass)?;
                     self.bars.Children()?.InsertAtTop(&c.visual)?;
                     if first || !self.side.shows(*i) {
@@ -871,7 +885,7 @@ impl Overlay {
     }
     /// For games: not even the thread at the edge stays.
     pub fn vanish(&self, gone: bool) {
-        win::visible(self.input, !gone);
+        win::visible(self.input, !gone || self.side.shows(Island::Assistant));
     }
 
     /// Finish what was scheduled. Returns when to look again.
@@ -1002,7 +1016,8 @@ mod tests {
     fn the_bar_leaves_only_when_nobody_needs_it() {
         let away = Scene { away: true, ..Default::default() };
         assert_eq!(Side::of(Scene { news: true, middle: true, ..Default::default() }), Side::Here);
-        assert_eq!(Side::of(away), Side::Gone);
+        assert_eq!(Side::of(away), Side::Assistant);
+        assert!(Side::Assistant.shows(Island::Assistant) && !Side::Assistant.shows(Island::Apps));
         assert_eq!(Side::of(Scene { revealed: true, ..away }), Side::Here);
         assert_eq!(Side::of(Scene { used: true, news: true, ..away }), Side::Here);
         assert_eq!(Side::of(Scene { news: true, middle: true, ..away }), Side::Pill);

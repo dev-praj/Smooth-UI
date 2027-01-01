@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 pub enum What {
     Island(Island),
     Home,
+    AssistantHistory,
     Start,
     Code,
     /// What was copied, to choose from.
@@ -189,6 +190,8 @@ pub enum Act {
     StashPin(u64),
     StashDelete(u64),
     StashClear,
+    AssistantConfirm(bool),
+    AssistantClear,
     Sort(Sort),
     /// Draw on a picture.
     Edit(String),
@@ -323,6 +326,9 @@ pub enum Pill {
 }
 
 pub struct State {
+    pub assistant_mood: smooth_core::assistant::Mood,
+    pub assistant_history: smooth_core::assistant::History,
+    pub assistant_confirm: bool,
     pub cfg: Config,
     pub look: os::util::SystemLook,
     pub pal: Palette,
@@ -428,6 +434,9 @@ impl State {
         let accent = smooth_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
         State {
+            assistant_mood: if cfg.general.voice_assistant { smooth_core::assistant::Mood::Idle } else { smooth_core::assistant::Mood::Sleeping },
+            assistant_history: Default::default(),
+            assistant_confirm: false,
             pal: Palette::new(true, accent, cfg.look.tint),
             cfg,
             look,

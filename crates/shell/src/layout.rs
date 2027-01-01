@@ -17,6 +17,16 @@ pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
     let order = &st.cfg.bar.order;
+    // Keep the essential islands on screen even when the assistant expands on a narrow display.
+    let grown = grown.map(|(i, (w, h))| {
+        if i != Island::Assistant {
+            return (i, (w, h));
+        }
+        let mut minimum = *ctx;
+        minimum.apps = 0;
+        let reserved: f32 = order.iter().filter(|&&other| other != Island::Assistant && other.fixed()).map(|&other| bar::size(st, sh, minimum, other).0 + GAP).sum();
+        (i, (w.min((ctx.w - 2.0 * MARGIN - reserved).max(0.0)), h))
+    });
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
     // Keep the user's position in the order even when all favourite apps are closed.
@@ -24,7 +34,8 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     // The apps take what the others leave.
     let n = st.tasks_on(ctx.monitor).len();
     loop {
-        let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
+        let assistant_width = grown.filter(|(i, _)| *i == Island::Assistant).map_or(0.0, |(_, s)| s.0);
+        let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w.max(if i.kind == Island::Assistant { assistant_width } else { 0.0 }) + GAP).sum();
         let (least, room) = (10.0 + bar::SLOT, ctx.w - MARGIN * 2.0 - others);
         ctx.apps = fit_apps(n, bar::SLOT, least, room);
         if ctx.apps >= n.min(4) && room >= least {
@@ -40,16 +51,31 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     }
     // At the end of the row, the button for the desktop goes to the corner, where Windows has its own. The rest stays in the middle.
     let corner = items.pop_if(|i| i.kind == Island::ShowDesktop).map(|i| Placed { kind: i.kind, x: (ctx.w - MARGIN - i.w).floor(), w: i.w });
-    let mut placed = row(&items, ctx.w, GAP);
+    let assistant = items.iter().find(|i| i.kind == Island::Assistant).copied();
+    items.retain(|i| i.kind != Island::Assistant);
+    let left = MARGIN
+        + assistant.map_or(0.0, |a| {
+            let w = grown.filter(|(i, _)| *i == Island::Assistant).map_or(a.w, |(_, s)| s.0);
+            w.min((ctx.w - 2.0 * MARGIN).max(0.0)) + GAP
+        });
+    let place_row = |items: &[Item<Island>]| {
+        let mut p = row(items, ctx.w, GAP);
+        let shift = p.first().map_or(0.0, |r| (left - r.x).max(0.0));
+        for r in &mut p {
+            r.x += shift;
+        }
+        p
+    };
+    let mut placed = place_row(&items);
     let corner = corner.filter(|c| {
         let room = placed.last().is_none_or(|p| p.x + p.w + GAP <= c.x);
         if !room {
             items.push(Item { kind: c.kind, w: c.w });
-            placed = row(&items, ctx.w, GAP);
+            placed = place_row(&items);
         }
         room
     });
-    if let Some((i, s)) = grown {
+    if let Some((i, s)) = grown.filter(|(i, _)| *i != Island::Assistant) {
         // A panel stays over its island, and one from the side opens away from the pill.
         let at = order.iter().position(|o| *o == i).unwrap_or(mid);
         let hold = match at.cmp(&mid) {
@@ -57,10 +83,23 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
             Ordering::Equal => 0.5,
             Ordering::Greater => 0.0,
         };
-        placed = grow(&placed, i, s.0, hold, ctx.w, GAP, MARGIN);
+        // Grow inside the space to the right of the fixed assistant.
+        let offset = left - MARGIN;
+        for p in &mut placed {
+            p.x -= offset;
+        }
+        placed = grow(&placed, i, s.0.min((ctx.w - left - MARGIN).max(0.0)), hold, ctx.w - offset, GAP, MARGIN);
+        for p in &mut placed {
+            p.x += offset;
+        }
     }
     // Like everything next to a panel, it leaves when there is no room for both.
     placed.extend(corner.filter(|c| placed.last().is_none_or(|p| p.x + p.w + GAP <= c.x)));
+    if let Some(a) = assistant {
+        let w = grown.filter(|(i, _)| *i == Island::Assistant).map_or(a.w, |(_, s)| s.0).min((ctx.w - 2.0 * MARGIN).max(0.0));
+        placed.retain(|p| p.x >= MARGIN + w + GAP);
+        placed.insert(0, Placed { kind: Island::Assistant, x: MARGIN, w });
+    }
     let bottom = st.cfg.bar.edge == Edge::Bottom;
     let line = if bottom { ctx.h - MARGIN - bar::PILL_H / 2.0 } else { MARGIN + bar::PILL_H / 2.0 };
     let place = |p: Placed<Island>| {
@@ -117,6 +156,28 @@ mod tests {
     }
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
+    }
+    #[test]
+    fn assistant_stays_at_the_left_when_it_grows() {
+        let sh = shared();
+        for (w, h) in [(1920.0, 1080.0), (1366.0, 768.0), (540.0, 960.0)] {
+            let (mut ctx, mut st) = screen(w, h);
+            for edge in [Edge::Top, Edge::Bottom] {
+                st.cfg.bar.edge = edge;
+                for grown in [None, Some((Island::Assistant, (min_width(w, 420.0), 400.0))), Some((Island::Pill, (300.0, 300.0)))] {
+                    let row = islands(&st, &sh, &mut ctx, grown);
+                    assert_eq!(row[0].0, Island::Assistant);
+                    assert_eq!(row[0].1.x, MARGIN);
+                    for pair in row.windows(2) {
+                        assert!(pair[0].1.right() + GAP <= pair[1].1.x + 0.01, "{row:?}");
+                    }
+                    assert!(row.iter().all(|(_, r)| r.right() <= w - MARGIN + 0.01), "{w} {grown:?} {row:?}");
+                }
+            }
+        }
+        fn min_width(w: f32, requested: f32) -> f32 {
+            w.min(requested)
+        }
     }
     #[test]
     fn tray_only_takes_space_for_visible_pins() {
@@ -215,13 +276,14 @@ mod tests {
             assert_eq!(v.iter().any(|(i, _)| *i == Island::ShowDesktop), stays);
         }
         // Anywhere else, and without room to stand apart, it is one of the row.
-        st.cfg.bar.order.rotate_right(1);
+        st.cfg.bar.order[1..].rotate_right(1);
         let v = islands(&st, &sh, &mut ctx, None);
-        assert_eq!((v[0].0, v[0].1.right() + GAP), (Island::ShowDesktop, v[1].1.x));
-        st.cfg.bar.order.rotate_left(1);
+        assert_eq!(v[0].0, Island::Assistant);
+        assert_eq!((v[1].0, v[1].1.right() + GAP), (Island::ShowDesktop, v[2].1.x));
+        st.cfg.bar.order[1..].rotate_left(1);
         let w = before.last().unwrap().1.right() - before[0].1.x + 2.0 * MARGIN + GAP + bar::H;
         let v = islands(&st, &sh, &mut screen(w, 864.0).0, None);
-        assert_eq!(v[v.len() - 2].1.right() + GAP, v[v.len() - 1].1.x);
+        assert!(v.iter().all(|(_, r)| r.right() <= w - MARGIN + 0.01));
     }
     #[test]
     fn a_full_bar_gives_up_widgets_before_apps() {
@@ -236,7 +298,8 @@ mod tests {
                 assert!(v.iter().any(|i| i.0 == must), "{must:?} on {w}");
             }
             let (first, last) = (v[0].1, v[v.len() - 1].1);
-            assert!(first.x >= MARGIN && (first.x - (w - last.right())).abs() <= 1.0, "{first:?} {last:?} on {w}");
+            assert_eq!((v[0].0, first.x), (Island::Assistant, MARGIN));
+            assert!(last.right() <= w - MARGIN + 1.0, "{last:?} on {w}");
         }
     }
     #[test]

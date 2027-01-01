@@ -39,6 +39,7 @@ pub enum Tick {
     Stats,
     /// Something the pill shows has run out.
     Pill,
+    AssistantRest,
     Windows,
     /// Is anything covering a screen?
     Look,
@@ -144,6 +145,9 @@ pub struct Run {
 }
 
 pub struct App {
+    assistant_process: Option<os::assistant::Running>,
+    assistant_generation: u64,
+    assistant_readable: bool,
     pub gfx: Rc<Gfx>,
     pub st: State,
     pub motion: Motion,
@@ -245,6 +249,8 @@ impl App {
         let gfx = Gfx::new()?;
         gfx.shared.set_family(&cfg.look.font);
         let mut st = State::new(cfg, look);
+        let (history, assistant_readable) = load_assistant_history();
+        st.assistant_history = history;
         st.user = util::user_name();
         st.todos = store::load(&file("todos.json"));
         st.own = store::load(&file("events.json"));
@@ -265,6 +271,9 @@ impl App {
             loader: Loader::new(&link),
         };
         let mut a = App {
+            assistant_process: None,
+            assistant_generation: 0,
+            assistant_readable,
             gfx,
             st,
             motion: Motion::default(),
@@ -321,6 +330,7 @@ impl App {
             pins_were: vec![],
             quit: false,
         };
+        a.assistant_sync();
         a.tidy();
         if a.st.stash.forget_codes() {
             a.unsaved.stash = true;
@@ -535,6 +545,13 @@ impl App {
 
     fn tick(&mut self, t: Tick) {
         match t {
+            Tick::AssistantRest => {
+                use smooth_core::assistant::Mood;
+                if matches!(self.st.assistant_mood, Mood::Finished | Mood::Question) {
+                    self.st.assistant_mood = Mood::Idle;
+                    self.dirty |= 1 << 25;
+                }
+            }
             Tick::Minute => {
                 self.st.now = util::local_now();
                 self.dirty |= topic::CLOCK | topic::AGENDA;
@@ -826,7 +843,7 @@ impl App {
             self.activated();
             for s in &self.screens {
                 // A tray app's own popup must be free to appear over Quick settings.
-                if !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
+                if self.tray_menu.as_ref().is_none_or(|menu| menu.input != s.input) {
                     s.raise();
                 }
             }
@@ -905,6 +922,11 @@ impl App {
     pub fn message(&mut self, m: Msg) {
         let st = &mut self.st;
         match m {
+            Msg::Assistant(generation, event) => {
+                if generation == self.assistant_generation {
+                    self.assistant_event(event);
+                }
+            }
             Msg::Key(k) => self.key(k),
             Msg::Players(players) => {
                 st.players = players;
@@ -2080,6 +2102,9 @@ impl App {
         if was == now {
             return;
         }
+        if was.general.voice_assistant != now.general.voice_assistant {
+            self.assistant_sync();
+        }
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
         if was.look != now.look || was.general.language != now.general.language {
@@ -2211,6 +2236,79 @@ fn step_aside_game(enabled: bool, was_game: bool, covered: bool, front_is_game: 
 }
 
 /// Start the interface and stay in it until the end.
+fn load_assistant_history() -> (smooth_core::assistant::History, bool) {
+    let path = file("assistant-history.dat");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > smooth_core::assistant::History::FILE_LIMIT) {
+        return (Default::default(), false);
+    }
+    let data = match std::fs::read(path) {
+        Ok(data) => data,
+        Err(e) => return (Default::default(), e.kind() == std::io::ErrorKind::NotFound),
+    };
+    let turns = os::vault::unprotect(&data).ok().and_then(|plain| serde_json::from_slice::<Vec<smooth_core::assistant::Turn>>(&plain).ok());
+    match turns {
+        Some(turns) => (smooth_core::assistant::History::from_turns(turns), true),
+        None => (Default::default(), false),
+    }
+}
+
+impl App {
+    fn assistant_sync(&mut self) {
+        self.cancel(Tick::AssistantRest);
+        self.assistant_generation = self.assistant_generation.wrapping_add(1);
+        self.assistant_process = None;
+        self.st.assistant_mood = if self.st.cfg.general.voice_assistant {
+            let link = self.link.clone();
+            let generation = self.assistant_generation;
+            self.assistant_process = Some(os::assistant::start(std::sync::Arc::new(move |event| link.send(Msg::Assistant(generation, event)))));
+            smooth_core::assistant::Mood::Idle
+        } else {
+            smooth_core::assistant::Mood::Sleeping
+        };
+        self.dirty |= 1 << 25;
+    }
+
+    fn assistant_event(&mut self, event: smooth_core::assistant::Event) {
+        use smooth_core::assistant::Event;
+        match &event {
+            Event::Status { value } => {
+                self.st.assistant_mood = *value;
+                if matches!(value, smooth_core::assistant::Mood::Finished | smooth_core::assistant::Mood::Question) {
+                    self.later(Tick::AssistantRest, 1200);
+                } else {
+                    self.cancel(Tick::AssistantRest);
+                }
+            }
+            Event::User { .. } | Event::Reply { .. } => {
+                self.st.assistant_history.apply(&event, util::local_now());
+                if self.assistant_readable {
+                    if let Ok(json) = serde_json::to_vec(&self.st.assistant_history.turns) {
+                        if let Ok(encrypted) = os::vault::protect(&json) {
+                            if encrypted.len() as u64 <= smooth_core::assistant::History::FILE_LIMIT {
+                                let _ = store::write_atomic(&file("assistant-history.dat"), &encrypted);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.dirty |= 1 << 25;
+    }
+
+    pub fn clear_assistant(&mut self) {
+        let path = file("assistant-history.dat");
+        let cleared = std::fs::remove_file(path).is_ok() || !file("assistant-history.dat").exists();
+        if cleared {
+            self.st.assistant_history.turns.clear();
+            self.assistant_readable = true;
+        } else {
+            self.st.assistant_mood = smooth_core::assistant::Mood::Error;
+        }
+        self.st.assistant_confirm = false;
+        self.dirty |= 1 << 25;
+    }
+}
+
 pub fn start(run: Run) -> Result<()> {
     unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
     // Animations need it for as long as the thread runs.

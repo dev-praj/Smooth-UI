@@ -214,6 +214,13 @@ impl App {
                 let gone = self.st.stash.remove(id);
                 self.forget_pictures(gone);
             }
+            Act::AssistantConfirm(value) => {
+                self.st.assistant_confirm = value;
+                self.dirty |= 1 << 25;
+            }
+            Act::AssistantClear => {
+                self.clear_assistant();
+            }
             Act::StashClear => {
                 let gone = self.st.stash.clear();
                 self.forget_pictures(gone);
